@@ -1,6 +1,5 @@
 plugins {
     alias(mihonx.plugins.android.library)
-    alias(mihonx.plugins.compose)
     alias(libs.plugins.kotlin.serialization)
     `maven-publish`
 }
@@ -21,7 +20,7 @@ android {
 
 val releaseVersion = (project.findProperty("VERSION_NAME") as? String)
     ?: (project.version as? String)?.takeIf { it != "unspecified" }
-    ?: "1.1.0"
+    ?: "1.2.0"
 
 afterEvaluate {
     publishing {
@@ -69,18 +68,8 @@ dependencies {
     api(libs.bundles.kotlinx.coroutines)
     api(libs.injekt)
 
-    implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons)
-    implementation(libs.androidx.compose.foundation)
-
     implementation(libs.androidx.core)
-    implementation(libs.androidx.preference)
-    api(libs.androidx.work)
     implementation(libs.shizuku.api)
-    api(libs.coil.compose)
-    api(libs.coil.network.okhttp)
 
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)

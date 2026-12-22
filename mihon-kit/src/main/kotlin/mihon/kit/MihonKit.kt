@@ -9,10 +9,26 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import mihon.kit.loader.closeClassLoaderSafely
 import mihon.kit.loader.createExtensionClassLoader
+import mihon.kit.loader.formatDependencyErrorMessage
+import mihon.kit.model.ExtensionBatchLoadResult
+import mihon.kit.model.ExtensionCompatibility
+import mihon.kit.model.ExtensionFailureReason
+import mihon.kit.model.ExtensionLoadException
+import mihon.kit.model.ExtensionLoadFailure
+import mihon.kit.model.ExtensionRuntimeException
+import mihon.kit.model.FilterSerializer
 import mihon.kit.model.LoadedExtension
+import mihon.kit.model.SourceAvailability
+import mihon.kit.model.SourceCapabilities
+import mihon.kit.model.SourceDataUtils
+import mihon.kit.model.SourceResult
+import mihon.kit.model.SourceState
+import mihon.kit.model.TypedSourcePreferences
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
@@ -31,8 +47,17 @@ object MihonKit {
     private const val METADATA_EXTENSION_LIB = "tachiyomix.extensionLib"
     private const val METADATA_NSFW = "tachiyomi.extension.nsfw"
 
+    private data class ExtensionRuntimeEntry(
+        val extension: LoadedExtension,
+        val classLoader: ClassLoader,
+        val sourceIds: List<Long>,
+    )
+
     private val sourceRegistry = ConcurrentHashMap<Long, Source>()
     private val extensionRegistry = ConcurrentHashMap<String, LoadedExtension>()
+    private val runtimeRegistry = ConcurrentHashMap<String, ExtensionRuntimeEntry>()
+    private val loadFailureRegistry = ConcurrentHashMap<String, ExtensionLoadFailure>()
+    private val sourceStateRegistry = ConcurrentHashMap<Long, SourceState>()
 
     private var isInitialized = false
 
@@ -83,11 +108,6 @@ object MihonKit {
         val javaScriptEngine = eu.kanade.tachiyomi.network.JavaScriptEngine(appContext)
         Injekt.addSingleton(javaScriptEngine)
 
-        // Built-in LocalSource (ID = 0L)
-        val local = mihon.kit.local.LocalSource(appContext)
-        localSource = local
-        sourceRegistry[mihon.kit.local.LocalSource.ID] = local
-
         isInitialized = true
     }
 
@@ -119,17 +139,35 @@ object MihonKit {
         apkFile: File,
         expectedSigningFingerprint: String? = null,
     ): LoadedExtension = withContext(Dispatchers.IO) {
-        require(apkFile.exists() && apkFile.isFile) { "APK file does not exist: ${apkFile.absolutePath}" }
+        if (!apkFile.exists() || !apkFile.isFile) {
+            val failure = ExtensionLoadFailure(
+                packageName = apkFile.name,
+                reason = ExtensionFailureReason.APK_NOT_FOUND,
+                message = "APK file does not exist: ${apkFile.absolutePath}",
+            )
+            loadFailureRegistry[apkFile.name] = failure
+            throw IllegalArgumentException(failure.message)
+        }
 
         if (!expectedSigningFingerprint.isNullOrBlank()) {
             when (val check = verifyApkSignature(context, apkFile, expectedSigningFingerprint)) {
                 is mihon.kit.security.SignatureVerificationResult.Mismatch -> {
-                    throw SecurityException(
-                        "Extension APK signature mismatch! Expected: ${check.expectedFingerprint}, Actual: ${check.actualFingerprint}"
+                    val failure = ExtensionLoadFailure(
+                        packageName = apkFile.name,
+                        reason = ExtensionFailureReason.SIGNATURE_MISMATCH,
+                        message = "Extension APK signature mismatch! Expected: ${check.expectedFingerprint}, Actual: ${check.actualFingerprint}",
                     )
+                    loadFailureRegistry[apkFile.name] = failure
+                    throw SecurityException(failure.message)
                 }
                 is mihon.kit.security.SignatureVerificationResult.Error -> {
-                    throw SecurityException("Failed to verify APK signature: ${check.message}")
+                    val failure = ExtensionLoadFailure(
+                        packageName = apkFile.name,
+                        reason = ExtensionFailureReason.SIGNATURE_ERROR,
+                        message = "Failed to verify APK signature: ${check.message}",
+                    )
+                    loadFailureRegistry[apkFile.name] = failure
+                    throw SecurityException(failure.message)
                 }
                 is mihon.kit.security.SignatureVerificationResult.Trusted -> {
                     // Verified safe
@@ -148,59 +186,13 @@ object MihonKit {
         appInfo.sourceDir = apkFile.absolutePath
         appInfo.publicSourceDir = apkFile.absolutePath
 
-        val metaData = appInfo.metaData ?: throw IllegalStateException("Missing <meta-data> in AndroidManifest.xml")
-
-        val sourceClasses = metaData.getString(METADATA_SOURCE_CLASS)
-            ?: throw IllegalStateException("Extension does not declare '$METADATA_SOURCE_CLASS'")
-
-        val extName = metaData.getString(METADATA_NAME)
-            ?: appInfo.loadLabel(pkgManager)?.toString()
-            ?: pkgInfo.packageName
-
-        val libVersion = metaData.getFloat(METADATA_EXTENSION_LIB).toDouble()
-        val isNsfw = metaData.getInt(METADATA_NSFW, 0) == 1
-
-        val classLoader = createExtensionClassLoader(
+        loadExtensionFromPackageInfo(
+            pkgManager = pkgManager,
+            pkgInfo = pkgInfo,
+            appInfo = appInfo,
             dexPath = apkFile.absolutePath,
-            librarySearchPath = appInfo.nativeLibraryDir,
-            parent = context.classLoader,
+            parentClassLoader = context.classLoader,
         )
-
-        val sources = sourceClasses.split(";")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .map { if (it.startsWith(".")) pkgInfo.packageName + it else it }
-            .flatMap { className ->
-                val clazz = Class.forName(className, false, classLoader)
-                val instance = clazz.getDeclaredConstructor().newInstance()
-                when (instance) {
-                    is Source -> listOf(instance)
-                    is SourceFactory -> instance.createSources()
-                    else -> throw IllegalArgumentException("Class $className does not implement Source or SourceFactory")
-                }
-            }
-
-        // Register sources to repository
-        sources.forEach { sourceRegistry[it.id] = it }
-
-        val loaded = LoadedExtension(
-            name = extName,
-            packageName = pkgInfo.packageName,
-            versionName = pkgInfo.versionName ?: "1.0",
-            versionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                pkgInfo.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                pkgInfo.versionCode.toLong()
-            },
-            libVersion = libVersion,
-            lang = sources.firstOrNull()?.lang ?: "all",
-            isNsfw = isNsfw,
-            sources = sources,
-        )
-
-        extensionRegistry[pkgInfo.packageName] = loaded
-        loaded
     }
 
     /**
@@ -217,47 +209,101 @@ object MihonKit {
         val pkgInfo = try {
             pkgManager.getPackageInfo(packageName, flags)
         } catch (e: Exception) {
-            throw IllegalArgumentException("Installed extension package not found: $packageName", e)
+            val failure = ExtensionLoadFailure(
+                packageName = packageName,
+                reason = ExtensionFailureReason.APK_NOT_FOUND,
+                message = "Installed extension package not found: $packageName",
+                cause = e,
+            )
+            loadFailureRegistry[packageName] = failure
+            throw IllegalArgumentException(failure.message, e)
         }
 
         val appInfo = pkgInfo.applicationInfo ?: throw IllegalArgumentException("Missing applicationInfo")
-        val metaData = appInfo.metaData ?: throw IllegalStateException("Missing meta-data in extension package")
+        loadExtensionFromPackageInfo(
+            pkgManager = pkgManager,
+            pkgInfo = pkgInfo,
+            appInfo = appInfo,
+            dexPath = appInfo.sourceDir,
+            parentClassLoader = context.classLoader,
+        )
+    }
 
-        val sourceClasses = metaData.getString(METADATA_SOURCE_CLASS)
-            ?: throw IllegalStateException("Extension does not declare '$METADATA_SOURCE_CLASS'")
+    private fun loadExtensionFromPackageInfo(
+        pkgManager: android.content.pm.PackageManager,
+        pkgInfo: android.content.pm.PackageInfo,
+        appInfo: android.content.pm.ApplicationInfo,
+        dexPath: String,
+        parentClassLoader: ClassLoader,
+    ): LoadedExtension {
+        val packageName = pkgInfo.packageName
+        val metaData = appInfo.metaData ?: run {
+            val failure = ExtensionLoadFailure(
+                packageName = packageName,
+                reason = ExtensionFailureReason.MISSING_METADATA,
+                message = "Missing <meta-data> in AndroidManifest.xml for '$packageName'",
+            )
+            loadFailureRegistry[packageName] = failure
+            throw IllegalStateException(failure.message)
+        }
+
+        val sourceClasses = metaData.getString(METADATA_SOURCE_CLASS) ?: run {
+            val failure = ExtensionLoadFailure(
+                packageName = packageName,
+                reason = ExtensionFailureReason.MISSING_METADATA,
+                message = "Extension '$packageName' does not declare '$METADATA_SOURCE_CLASS'",
+            )
+            loadFailureRegistry[packageName] = failure
+            throw IllegalStateException(failure.message)
+        }
 
         val extName = metaData.getString(METADATA_NAME)
             ?: appInfo.loadLabel(pkgManager)?.toString()
-            ?: pkgInfo.packageName
+            ?: packageName
 
-        val libVersion = metaData.getFloat(METADATA_EXTENSION_LIB).toDouble()
+        val hasLibVersion = metaData.containsKey(METADATA_EXTENSION_LIB)
+        val libVersion = if (hasLibVersion) metaData.getFloat(METADATA_EXTENSION_LIB).toDouble() else 1.4
+        if (hasLibVersion && !ExtensionCompatibility.isSupported(libVersion)) {
+            val failure = ExtensionLoadFailure(
+                packageName = packageName,
+                reason = ExtensionFailureReason.UNSUPPORTED_LIB_VERSION,
+                message = "Extension '$packageName' targets unsupported libVersion $libVersion " +
+                    "(supported range: ${ExtensionCompatibility.MIN_LIB_VERSION}..${ExtensionCompatibility.MAX_LIB_VERSION}).",
+            )
+            loadFailureRegistry[packageName] = failure
+            throw ExtensionLoadException(failure)
+        }
+
         val isNsfw = metaData.getInt(METADATA_NSFW, 0) == 1
 
         val classLoader = createExtensionClassLoader(
-            dexPath = appInfo.sourceDir,
+            dexPath = dexPath,
             librarySearchPath = appInfo.nativeLibraryDir,
-            parent = context.classLoader,
+            parent = parentClassLoader,
         )
 
-        val sources = sourceClasses.split(";")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .map { if (it.startsWith(".")) pkgInfo.packageName + it else it }
-            .flatMap { className ->
-                val clazz = Class.forName(className, false, classLoader)
-                val instance = clazz.getDeclaredConstructor().newInstance()
-                when (instance) {
-                    is Source -> listOf(instance)
-                    is SourceFactory -> instance.createSources()
-                    else -> throw IllegalArgumentException("Class $className does not implement Source or SourceFactory")
-                }
-            }
+        val sources = try {
+            instantiateSources(packageName, sourceClasses, classLoader)
+        } catch (e: ExtensionLoadException) {
+            closeClassLoaderSafely(classLoader)
+            loadFailureRegistry[packageName] = e.failure
+            throw e
+        } catch (t: Throwable) {
+            closeClassLoaderSafely(classLoader)
+            val failure = classifyLoadThrowable(packageName, sourceClasses, t)
+            loadFailureRegistry[packageName] = failure
+            throw ExtensionLoadException(failure)
+        }
+
+        // Clean up any previous runtime entry for this package before registering the new one
+        unloadExtension(packageName)
+        loadFailureRegistry.remove(packageName)
 
         sources.forEach { sourceRegistry[it.id] = it }
 
         val loaded = LoadedExtension(
             name = extName,
-            packageName = pkgInfo.packageName,
+            packageName = packageName,
             versionName = pkgInfo.versionName ?: "1.0",
             versionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 pkgInfo.longVersionCode
@@ -271,14 +317,82 @@ object MihonKit {
             sources = sources,
         )
 
-        extensionRegistry[pkgInfo.packageName] = loaded
-        loaded
+        extensionRegistry[packageName] = loaded
+        runtimeRegistry[packageName] = ExtensionRuntimeEntry(
+            extension = loaded,
+            classLoader = classLoader,
+            sourceIds = sources.map { it.id },
+        )
+        return loaded
+    }
+
+    internal fun instantiateSources(
+        packageName: String,
+        sourceClasses: String,
+        classLoader: ClassLoader,
+    ): List<Source> {
+        return sourceClasses.split(";")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { if (it.startsWith(".")) packageName + it else it }
+            .flatMap { className ->
+                try {
+                    val clazz = Class.forName(className, false, classLoader)
+                    val instance = clazz.getDeclaredConstructor().newInstance()
+                    when (instance) {
+                        is Source -> listOf(instance)
+                        is SourceFactory -> instance.createSources()
+                        else -> throw ExtensionLoadException(
+                            ExtensionLoadFailure(
+                                packageName = packageName,
+                                reason = ExtensionFailureReason.INVALID_SOURCE_CLASS,
+                                message = "Class $className does not implement Source or SourceFactory",
+                            ),
+                        )
+                    }
+                } catch (e: ExtensionLoadException) {
+                    throw e
+                } catch (t: Throwable) {
+                    throw ExtensionLoadException(classifyLoadThrowable(packageName, className, t))
+                }
+            }
+    }
+
+    internal fun classifyLoadThrowable(
+        packageName: String,
+        className: String,
+        t: Throwable,
+    ): ExtensionLoadFailure {
+        val reason = when (t) {
+            is ClassNotFoundException, is NoClassDefFoundError, is UnsatisfiedLinkError ->
+                ExtensionFailureReason.MISSING_DEPENDENCY
+            is LinkageError ->
+                ExtensionFailureReason.LINKAGE_ERROR
+            is ReflectiveOperationException ->
+                ExtensionFailureReason.CLASS_INSTANTIATION_FAILED
+            else ->
+                ExtensionFailureReason.UNKNOWN
+        }
+        return ExtensionLoadFailure(
+            packageName = packageName,
+            reason = reason,
+            message = formatDependencyErrorMessage(t, className),
+            cause = t,
+        )
     }
 
     /**
      * Scans and loads all Mihon / Tachiyomi extensions installed on the device.
      */
-    suspend fun loadAllInstalledExtensions(context: Context): List<LoadedExtension> = withContext(Dispatchers.IO) {
+    suspend fun loadAllInstalledExtensions(context: Context): List<LoadedExtension> {
+        return loadAllInstalledExtensionsWithDiagnostics(context).loaded
+    }
+
+    /**
+     * Scans and loads all Mihon / Tachiyomi extensions installed on the device, returning both
+     * successfully loaded extensions and structured failure diagnostics for any extension that failed.
+     */
+    suspend fun loadAllInstalledExtensionsWithDiagnostics(context: Context): ExtensionBatchLoadResult = withContext(Dispatchers.IO) {
         val pkgManager = context.packageManager
         val flags = android.content.pm.PackageManager.GET_META_DATA or
             android.content.pm.PackageManager.GET_CONFIGURATIONS
@@ -289,12 +403,110 @@ object MihonKit {
             pkgManager.getInstalledPackages(flags)
         }
 
+        val loaded = mutableListOf<LoadedExtension>()
+        val failures = mutableListOf<ExtensionLoadFailure>()
+
         packages.filter { pkg ->
             pkg.reqFeatures.orEmpty().any { it.name == "tachiyomi.extension" } ||
                 pkg.applicationInfo?.metaData?.containsKey(METADATA_SOURCE_CLASS) == true
-        }.mapNotNull { pkg ->
-            runCatching { loadInstalledExtension(context, pkg.packageName) }.getOrNull()
+        }.forEach { pkg ->
+            try {
+                loaded.add(loadInstalledExtension(context, pkg.packageName))
+            } catch (e: ExtensionLoadException) {
+                failures.add(e.failure)
+            } catch (t: Throwable) {
+                val failure = loadFailureRegistry[pkg.packageName]
+                    ?: classifyLoadThrowable(pkg.packageName, pkg.packageName, t)
+                loadFailureRegistry[pkg.packageName] = failure
+                failures.add(failure)
+            }
         }
+
+        ExtensionBatchLoadResult(loaded = loaded, failures = failures)
+    }
+
+    /**
+     * Unloads a previously loaded extension by [packageName], removing its sources from the registry,
+     * closing any [java.io.Closeable] sources, and releasing its [ClassLoader] reference.
+     *
+     * @return `true` if an extension was unloaded, `false` if it was not currently loaded.
+     */
+    fun unloadExtension(packageName: String): Boolean {
+        val removedExt = extensionRegistry.remove(packageName)
+        val runtime = runtimeRegistry.remove(packageName)
+        if (removedExt == null && runtime == null) return false
+
+        val sourceIds = runtime?.sourceIds ?: removedExt?.sources?.map { it.id }.orEmpty()
+        sourceIds.forEach { id ->
+            val src = sourceRegistry.remove(id)
+            if (src is AutoCloseable) {
+                runCatching { src.close() }
+            }
+        }
+
+        closeClassLoaderSafely(runtime?.classLoader)
+        return true
+    }
+
+    /**
+     * Unloads all dynamically loaded extensions and releases their [ClassLoader] references,
+     * preserving built-in [LocalSource] (`ID = 0L`).
+     */
+    fun unloadAllExtensions() {
+        val packages = (extensionRegistry.keys + runtimeRegistry.keys).toSet()
+        packages.forEach { unloadExtension(it) }
+    }
+
+    /**
+     * Unloads any existing instance of the extension and reloads it from [apkFile].
+     */
+    suspend fun reloadExtensionApk(
+        context: Context,
+        apkFile: File,
+        expectedSigningFingerprint: String? = null,
+    ): LoadedExtension = withContext(Dispatchers.IO) {
+        val pkgInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        if (pkgInfo != null) {
+            unloadExtension(pkgInfo.packageName)
+        }
+        loadExtensionApk(context, apkFile, expectedSigningFingerprint)
+    }
+
+    /**
+     * Unloads any existing instance of [packageName] and reloads it from the installed package.
+     */
+    suspend fun reloadInstalledExtension(context: Context, packageName: String): LoadedExtension {
+        unloadExtension(packageName)
+        return loadInstalledExtension(context, packageName)
+    }
+
+    /**
+     * Returns all recorded extension load failures keyed by package name.
+     */
+    fun getLoadFailures(): List<ExtensionLoadFailure> = loadFailureRegistry.values.toList()
+
+    /**
+     * Clears recorded extension load failure diagnostics.
+     */
+    fun clearLoadFailures() {
+        loadFailureRegistry.clear()
+    }
+
+    /**
+     * Registers a [LoadedExtension] and its [ClassLoader] for internal lifecycle/test management.
+     */
+    internal fun registerLoadedExtensionForTesting(
+        extension: LoadedExtension,
+        classLoader: ClassLoader,
+    ) {
+        unloadExtension(extension.packageName)
+        extension.sources.forEach { sourceRegistry[it.id] = it }
+        extensionRegistry[extension.packageName] = extension
+        runtimeRegistry[extension.packageName] = ExtensionRuntimeEntry(
+            extension = extension,
+            classLoader = classLoader,
+            sourceIds = extension.sources.map { it.id },
+        )
     }
 
     /**
@@ -331,15 +543,118 @@ object MihonKit {
     // Convenience helper methods to interact with any Source from your app
     // =========================================================================
 
-    suspend fun getPopularManga(sourceId: Long, page: Int = 1): MangasPage = withContext(Dispatchers.IO) {
-        val source = getSource(sourceId)
-            ?: throw IllegalArgumentException("Source $sourceId not found")
-        source.getPopularManga(page)
+    private fun recordSourceSuccess(sourceId: Long) {
+        val now = System.currentTimeMillis()
+        sourceStateRegistry[sourceId] = SourceState(
+            sourceId = sourceId,
+            availability = SourceAvailability.AVAILABLE,
+            consecutiveFailures = 0,
+            lastSuccessAt = now,
+            lastErrorAt = sourceStateRegistry[sourceId]?.lastErrorAt,
+            lastErrorMessage = null,
+        )
     }
 
-    suspend fun searchManga(sourceId: Long, page: Int = 1, query: String = "", filters: FilterList? = null): MangasPage = withContext(Dispatchers.IO) {
+    private fun recordSourceFailure(sourceId: Long, error: Throwable) {
+        val now = System.currentTimeMillis()
+        val prev = sourceStateRegistry[sourceId]
+        val failures = (prev?.consecutiveFailures ?: 0) + 1
+        val availability = if (failures >= 3) SourceAvailability.UNAVAILABLE else SourceAvailability.DEGRADED
+        sourceStateRegistry[sourceId] = SourceState(
+            sourceId = sourceId,
+            availability = availability,
+            consecutiveFailures = failures,
+            lastSuccessAt = prev?.lastSuccessAt,
+            lastErrorAt = now,
+            lastErrorMessage = error.message ?: error::class.java.simpleName,
+        )
+    }
+
+    private suspend inline fun <T> runSourceCall(
+        sourceId: Long,
+        operation: String,
+        crossinline block: suspend (Source) -> T,
+    ): T = withContext(Dispatchers.IO) {
         val source = getSource(sourceId)
             ?: throw IllegalArgumentException("Source $sourceId not found")
+        try {
+            val result = block(source)
+            recordSourceSuccess(sourceId)
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ExtensionRuntimeException) {
+            recordSourceFailure(sourceId, e)
+            throw e
+        } catch (e: LinkageError) {
+            val wrapped = ExtensionRuntimeException(
+                sourceId = sourceId,
+                message = "Extension linkage error during $operation for source '${source.name}' ($sourceId): ${e.message}",
+                cause = e,
+            )
+            recordSourceFailure(sourceId, wrapped)
+            throw wrapped
+        } catch (t: Throwable) {
+            recordSourceFailure(sourceId, t)
+            throw t
+        }
+    }
+
+    private suspend inline fun <T> runSourceResult(
+        sourceId: Long,
+        operation: String,
+        crossinline block: suspend (Source) -> T,
+    ): SourceResult<T> {
+        return try {
+            SourceResult.Success(runSourceCall(sourceId, operation, block))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            SourceResult.Error(t)
+        }
+    }
+
+    suspend fun getPopularManga(sourceId: Long, page: Int = 1): MangasPage {
+        require(page >= 1) { "Page must be >= 1, was $page" }
+        return runSourceCall(sourceId, "getPopularManga") { source ->
+            source.getPopularManga(page)
+        }
+    }
+
+    suspend fun getPopularMangaResult(sourceId: Long, page: Int = 1): SourceResult<MangasPage> =
+        runSourceResult(sourceId, "getPopularManga") { source ->
+            require(page >= 1) { "Page must be >= 1, was $page" }
+            source.getPopularManga(page)
+        }
+
+    suspend fun getLatestUpdates(sourceId: Long, page: Int = 1): MangasPage {
+        require(page >= 1) { "Page must be >= 1, was $page" }
+        return runSourceCall(sourceId, "getLatestUpdates") { source ->
+            source.getLatestUpdates(page)
+        }
+    }
+
+    suspend fun getLatestUpdatesResult(sourceId: Long, page: Int = 1): SourceResult<MangasPage> =
+        runSourceResult(sourceId, "getLatestUpdates") { source ->
+            require(page >= 1) { "Page must be >= 1, was $page" }
+            source.getLatestUpdates(page)
+        }
+
+    suspend fun searchManga(sourceId: Long, page: Int = 1, query: String = "", filters: FilterList? = null): MangasPage {
+        require(page >= 1) { "Page must be >= 1, was $page" }
+        return runSourceCall(sourceId, "searchManga") { source ->
+            val filterList = filters ?: source.getFilterList()
+            source.getSearchManga(page, query, filterList)
+        }
+    }
+
+    suspend fun searchMangaResult(
+        sourceId: Long,
+        page: Int = 1,
+        query: String = "",
+        filters: FilterList? = null,
+    ): SourceResult<MangasPage> = runSourceResult(sourceId, "searchManga") { source ->
+        require(page >= 1) { "Page must be >= 1, was $page" }
         val filterList = filters ?: source.getFilterList()
         source.getSearchManga(page, query, filterList)
     }
@@ -360,32 +675,131 @@ object MihonKit {
         chapters: List<SChapter> = emptyList(),
         fetchDetails: Boolean = true,
         fetchChapters: Boolean = true,
-    ): SMangaUpdate = withContext(Dispatchers.IO) {
-        val source = getSource(sourceId) ?: throw IllegalArgumentException("Source $sourceId not found")
+    ): SMangaUpdate = runSourceCall(sourceId, "getMangaUpdate") { source ->
         source.getMangaUpdate(manga, chapters, fetchDetails, fetchChapters)
     }
 
-    suspend fun getPageList(sourceId: Long, chapter: SChapter): List<Page> = withContext(Dispatchers.IO) {
-        val source = getSource(sourceId) ?: throw IllegalArgumentException("Source $sourceId not found")
-        source.getPageList(chapter)
+    suspend fun getMangaUpdateResult(
+        sourceId: Long,
+        manga: SManga,
+        chapters: List<SChapter> = emptyList(),
+        fetchDetails: Boolean = true,
+        fetchChapters: Boolean = true,
+        normalizeMetadata: Boolean = false,
+        deduplicateChapters: Boolean = false,
+    ): SourceResult<SMangaUpdate> = runSourceResult(sourceId, "getMangaUpdate") { source ->
+        val raw = source.getMangaUpdate(manga, chapters, fetchDetails, fetchChapters)
+        val finalManga = if (normalizeMetadata) SourceDataUtils.normalizeMangaMetadata(raw.manga) else raw.manga
+        val finalChapters = if (deduplicateChapters) SourceDataUtils.deduplicateAndSortChapters(raw.chapters) else raw.chapters
+        SMangaUpdate(finalManga, finalChapters)
     }
 
+    suspend fun getPageList(sourceId: Long, chapter: SChapter): List<Page> =
+        runSourceCall(sourceId, "getPageList") { source ->
+            source.getPageList(chapter)
+        }
+
+    suspend fun getPageListResult(sourceId: Long, chapter: SChapter): SourceResult<List<Page>> =
+        runSourceResult(sourceId, "getPageList") { source ->
+            source.getPageList(chapter)
+        }
+
     /**
-     * Resolves the actual image URL for a [Page] if [Page.imageUrl] is empty.
+     * Resolves the actual image URL for a [Page] if [Page.imageUrl] is empty,
+     * with optional [forceRefresh] for expired URLs and [maxRetries].
      */
-    suspend fun getImageUrl(sourceId: Long, page: Page): String = withContext(Dispatchers.IO) {
-        val source = getSource(sourceId) ?: throw IllegalArgumentException("Source $sourceId not found")
-        if (!page.imageUrl.isNullOrBlank()) {
-            return@withContext page.imageUrl!!
+    suspend fun getImageUrl(
+        sourceId: Long,
+        page: Page,
+        forceRefresh: Boolean = false,
+        maxRetries: Int = 1,
+    ): String = runSourceCall(sourceId, "getImageUrl") { source ->
+        if (!forceRefresh && !page.imageUrl.isNullOrBlank()) {
+            return@runSourceCall page.imageUrl!!
         }
         if (source is eu.kanade.tachiyomi.source.online.HttpSource) {
-            val resolved = source.getImageUrl(page)
-            page.imageUrl = resolved
-            resolved
+            var lastError: Throwable? = null
+            repeat(maxRetries.coerceAtLeast(1)) {
+                try {
+                    val resolved = source.getImageUrl(page)
+                    page.imageUrl = resolved
+                    return@runSourceCall resolved
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    lastError = t
+                }
+            }
+            throw lastError ?: IllegalStateException("Failed to resolve image URL for page ${page.index}")
         } else {
             page.imageUrl ?: page.url
         }
     }
+
+    suspend fun getImageUrlResult(
+        sourceId: Long,
+        page: Page,
+        forceRefresh: Boolean = false,
+        maxRetries: Int = 1,
+    ): SourceResult<String> = try {
+        SourceResult.Success(getImageUrl(sourceId, page, forceRefresh, maxRetries))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        SourceResult.Error(t)
+    }
+
+    /**
+     * Returns capabilities supported by the registered source, or `null` if not found.
+     */
+    fun getSourceCapabilities(sourceId: Long): SourceCapabilities? {
+        val source = getSource(sourceId) ?: return null
+        val filters = runCatching { source.getFilterList() }.getOrNull()
+        return SourceCapabilities(
+            sourceId = source.id,
+            supportsLatest = source.supportsLatest,
+            supportsSearch = true,
+            supportsFilters = !filters.isNullOrEmpty(),
+            isConfigurable = source is eu.kanade.tachiyomi.source.ConfigurableSource,
+            isHttpSource = source is eu.kanade.tachiyomi.source.online.HttpSource,
+            isUnmetered = source is eu.kanade.tachiyomi.source.UnmeteredSource,
+            normalizedLang = SourceDataUtils.normalizeLanguage(source.lang),
+        )
+    }
+
+    /**
+     * Returns the current runtime availability & error state for [sourceId].
+     */
+    fun getSourceState(sourceId: Long): SourceState {
+        return sourceStateRegistry[sourceId] ?: SourceState(sourceId = sourceId)
+    }
+
+    /**
+     * Returns a type-safe preferences wrapper for a [ConfigurableSource], or `null` if not configurable.
+     */
+    fun getTypedSourcePreferences(sourceId: Long): TypedSourcePreferences? {
+        val prefs = getSourcePreferences(sourceId) ?: return null
+        return TypedSourcePreferences(prefs)
+    }
+
+    /**
+     * Returns the normalized ISO language tag for [sourceId], or `null` if not found.
+     */
+    fun getNormalizedSourceLanguage(sourceId: Long): String? {
+        val source = getSource(sourceId) ?: return null
+        return SourceDataUtils.normalizeLanguage(source.lang)
+    }
+
+    /**
+     * Serializes a [FilterList]'s current user-selected states to JSON.
+     */
+    fun serializeFilters(filters: FilterList): String = FilterSerializer.serialize(filters)
+
+    /**
+     * Restores previously serialized JSON filter states onto [filters].
+     */
+    fun restoreFilters(filters: FilterList, serializedJson: String): FilterList =
+        FilterSerializer.restore(filters, serializedJson)
 
     /**
      * Returns headers required to load/stream images from this source (e.g. anti-leech Referer / User-Agent).
@@ -399,15 +813,15 @@ object MihonKit {
      * Executes the source's custom [HttpSource.getImage] method.
      * This ensures any custom cookies, headers, or progress trackers from the source are respected.
      */
-    suspend fun getImageResponse(sourceId: Long, page: Page, existingSize: Long = 0L): okhttp3.Response = withContext(Dispatchers.IO) {
-        val source = getSource(sourceId) ?: throw IllegalArgumentException("Source $sourceId not found")
-        if (source is eu.kanade.tachiyomi.source.online.HttpSource) {
-            source.getImage(page, existingSize)
-        } else {
-            val req = okhttp3.Request.Builder().url(page.imageUrl ?: page.url).build()
-            getOkHttpClient().newCall(req).execute()
+    suspend fun getImageResponse(sourceId: Long, page: Page, existingSize: Long = 0L): okhttp3.Response =
+        runSourceCall(sourceId, "getImageResponse") { source ->
+            if (source is eu.kanade.tachiyomi.source.online.HttpSource) {
+                source.getImage(page, existingSize)
+            } else {
+                val req = okhttp3.Request.Builder().url(page.imageUrl ?: page.url).build()
+                getOkHttpClient().newCall(req).execute()
+            }
         }
-    }
 
     /**
      * Downloads an entire chapter in-process to the designated output folder, returning a Flow of download progress.
@@ -435,34 +849,6 @@ object MihonKit {
         deleteSourceAfter: Boolean = true,
     ): java.io.File {
         return mihon.kit.download.CbzPacker.packageToCbz(chapterDir, targetCbzFile, manga, chapter, deleteSourceAfter)
-    }
-
-    private var queueManager: mihon.kit.download.DownloadQueueManager? = null
-
-    /**
-     * Returns the persistent [mihon.kit.download.DownloadQueueManager] backed by Android WorkManager.
-     * Manages background downloads that survive app termination and device reboots with system notifications.
-     */
-    fun getDownloadQueueManager(context: Context): mihon.kit.download.DownloadQueueManager {
-        return queueManager ?: synchronized(this) {
-            queueManager ?: mihon.kit.download.DownloadQueueManager(context.applicationContext).also {
-                queueManager = it
-            }
-        }
-    }
-
-    private var downloadAutomationManager: mihon.kit.download.DownloadAutomationManager? = null
-
-    /**
-     * Returns the [mihon.kit.download.DownloadAutomationManager] to handle automatic pre-downloading of upcoming chapters,
-     * auto-deleting read chapters, and automatic disk image cache trimming.
-     */
-    fun getDownloadAutomationManager(context: Context): mihon.kit.download.DownloadAutomationManager {
-        return downloadAutomationManager ?: synchronized(this) {
-            downloadAutomationManager ?: mihon.kit.download.DownloadAutomationManager(context.applicationContext).also {
-                downloadAutomationManager = it
-            }
-        }
     }
 
     // =========================================================================
@@ -500,69 +886,6 @@ object MihonKit {
                 packageInstaller = it
             }
         }
-    }
-
-    private var localSource: mihon.kit.local.LocalSource? = null
-
-    /**
-     * Returns the built-in [mihon.kit.local.LocalSource] (ID = 0L) for reading local .cbz, .zip, .epub,
-     * and directory-based manga.
-     */
-    fun getLocalSource(): mihon.kit.local.LocalSource {
-        check(isInitialized) { "MihonKit is not initialized. Call MihonKit.initialize(context) first." }
-        return localSource ?: throw IllegalStateException("LocalSource is not available.")
-    }
-
-    // =========================================================================
-    // Backup & Restore (.tachibk Protobuf)
-    // =========================================================================
-
-    private var backupManager: mihon.kit.backup.BackupManager? = null
-
-    /**
-     * Returns the [mihon.kit.backup.BackupManager] to export and import `.tachibk` Protobuf archives
-     * fully compatible with official Tachiyomi / Mihon.
-     */
-    fun getBackupManager(context: Context): mihon.kit.backup.BackupManager {
-        return backupManager ?: synchronized(this) {
-            backupManager ?: mihon.kit.backup.BackupManager(context.applicationContext).also {
-                backupManager = it
-            }
-        }
-    }
-
-    // =========================================================================
-    // Smart Updates & Chapter Release Interval Prediction (FetchInterval)
-    // =========================================================================
-
-    /**
-     * Calculates the smart update interval and next expected fetch time for a manga based on historical chapter upload dates.
-     * Prevents rate-limits and IP bans by avoiding unnecessary background network requests.
-     */
-    fun calculateFetchInterval(
-        chapters: List<SChapter>,
-        currentFetchInterval: Int = 0,
-        lastFetchTimestamp: Long = 0L,
-        currentTime: Long = System.currentTimeMillis(),
-    ): mihon.kit.updates.FetchIntervalResult {
-        return mihon.kit.updates.FetchInterval.calculate(
-            chapters = chapters,
-            currentFetchInterval = currentFetchInterval,
-            lastFetchTimestamp = lastFetchTimestamp,
-            currentTime = currentTime,
-        )
-    }
-
-    /**
-     * Evaluates whether a manga matches Mihon search query operators like `fi>7` or `nu<3`.
-     */
-    fun matchesUpdateFilters(
-        query: String,
-        fetchIntervalDays: Int,
-        nextFetchTimestamp: Long,
-    ): Boolean {
-        return mihon.kit.updates.LibraryUpdateFilterParser.matchesFetchInterval(query, fetchIntervalDays) &&
-                mihon.kit.updates.LibraryUpdateFilterParser.matchesNextUpdate(query, nextFetchTimestamp)
     }
 }
 

@@ -19,6 +19,9 @@ data class ExtensionRepo(
     val shortName: String? = null,
     val website: String? = null,
     val signingKeyFingerprint: String? = null,
+    val priority: Int = 0,
+    val enabled: Boolean = true,
+    val lastRefreshedAt: Long? = null,
 )
 
 /**
@@ -73,6 +76,7 @@ data class AvailableExtension(
     val nsfw: Int = 0,
     val sources: List<AvailableExtensionSource> = emptyList(),
     val repoBaseUrl: String = "",
+    val repoSigningKeyFingerprint: String? = null,
 ) {
     /** True if this extension contains NSFW / 18+ content. */
     val isNsfw: Boolean get() = nsfw == 1
@@ -112,4 +116,50 @@ data class AvailableExtensionSource(
     val name: String,
     val lang: String? = null,
     val baseUrl: String? = null,
+)
+
+/**
+ * Health status of an extension repository after a refresh or health check.
+ */
+enum class RepoHealthStatus {
+    /** Repository responded with a valid catalog. */
+    HEALTHY,
+
+    /** Network failure, timeout, or DNS error when contacting the repository. */
+    UNREACHABLE,
+
+    /** Server responded with a non-2xx HTTP status code. */
+    INVALID_RESPONSE,
+
+    /** Response body could not be parsed as a valid repository index. */
+    PARSE_ERROR,
+}
+
+/**
+ * Per-repository diagnostic result from refreshing or checking a repository.
+ */
+data class RepoRefreshResult(
+    val repo: ExtensionRepo,
+    val status: RepoHealthStatus,
+    val extensionCount: Int = 0,
+    val errorMessage: String? = null,
+    val refreshedAt: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Combined result of refreshing all enabled repositories, including deduplicated extensions
+ * and per-repository health/error diagnostics.
+ */
+data class RepoCatalogRefreshResult(
+    val extensions: List<AvailableExtension>,
+    val repoResults: List<RepoRefreshResult>,
+)
+
+/**
+ * Describes an available update for an already-loaded or installed extension.
+ */
+data class ExtensionUpdateInfo(
+    val installed: LoadedExtension,
+    val available: AvailableExtension,
+    val hasNewerCode: Boolean = available.code > installed.versionCode,
 )

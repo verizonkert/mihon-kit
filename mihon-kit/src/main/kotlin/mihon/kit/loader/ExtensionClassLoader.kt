@@ -3,6 +3,7 @@ package mihon.kit.loader
 import android.os.Build
 import dalvik.system.DelegateLastClassLoader
 import dalvik.system.PathClassLoader
+import java.io.Closeable
 import java.net.URL
 import java.util.Collections
 import java.util.Enumeration
@@ -88,5 +89,33 @@ private class DelegateLastPathClassLoader(
             parent?.getResources(name)?.let { addAll(it.toList()) }
         }
         return Collections.enumeration(resources)
+    }
+}
+
+/**
+ * Safely releases resources held by an extension [ClassLoader] if it implements [Closeable] or [AutoCloseable].
+ */
+fun closeClassLoaderSafely(classLoader: ClassLoader?) {
+    when (classLoader) {
+        is Closeable -> runCatching { classLoader.close() }
+        is AutoCloseable -> runCatching { classLoader.close() }
+    }
+}
+
+/**
+ * Formats a human-readable diagnostic message when an extension fails due to a missing
+ * class, native `.so` library, or binary linkage mismatch.
+ */
+fun formatDependencyErrorMessage(error: Throwable, className: String): String {
+    val detail = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
+    return when (error) {
+        is UnsatisfiedLinkError ->
+            "Missing or incompatible native library while loading '$className': $detail"
+        is NoClassDefFoundError, is ClassNotFoundException ->
+            "Missing dependency class while loading '$className': $detail"
+        is NoSuchMethodError, is NoSuchFieldError, is IncompatibleClassChangeError ->
+            "Incompatible source-api linkage in '$className': $detail"
+        else ->
+            "Failed to load extension class '$className': $detail"
     }
 }

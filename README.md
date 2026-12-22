@@ -4,7 +4,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Android-green.svg)]()
 [![Kotlin](https://img.shields.io/badge/Language-Kotlin-purple.svg)]()
 
-A lightweight, high-performance Android SDK to dynamically load and run **Mihon / Tachiyomi extension APKs** directly inside any Android application without requiring the Mihon app or system installation.
+A lightweight, **headless (non-UI) Android Extension SDK** to discover, verify, install, load, and run **Mihon / Tachiyomi extension APKs** inside any Android application — with zero Compose, Coil, or Jetpack WorkManager dependencies.
 
 ---
 
@@ -26,7 +26,7 @@ dependencyResolutionManagement {
 }
 ```
 
-### Step 2: Add the dependency
+### Step 2: Add the Dependency
 In your app's `build.gradle.kts`:
 ```kotlin
 dependencies {
@@ -36,7 +36,7 @@ dependencies {
 ```
 
 ### Step 3: Configure Android Permissions
-In your `AndroidManifest.xml`, declare Internet permission and the `<queries>` block so your app can discover installed Mihon extensions:
+In your `AndroidManifest.xml`, declare network permissions and `<queries>` so your app can discover installed Mihon extensions:
 ```xml
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
@@ -55,17 +55,17 @@ In your `AndroidManifest.xml`, declare Internet permission and the `<queries>` b
 
 ## ✨ Features Included
 
+### Headless Extension SDK
+
 | Feature | Description |
 | :--- | :--- |
-| **Dynamic APK & Device Loading** | Load extensions directly from uninstalled APK files or scan already-installed extension packages on the device. |
-| **Multi-Source & Multilingual** | Supports single-source and multi-source extensions (`SourceFactory`) across all languages (`en`, `ja`, `es`, `all`). |
-| **Popular & Search Browsing** | Paged browsing for popular titles and keyword text search. |
-| **Dynamic Filter UI** | Ready-made Jetpack Compose `ExtensionFilterBottomSheet` that automatically generates tri-state tag chips, dropdowns, checkboxes, and sort orders defined by each extension. |
-| **Full Manga & Chapter Metadata** | Extracts title, synopsis, cover art, status (Ongoing, Completed, etc.), author, artist, upload dates, chapter numbers, and scanlators. |
-| **Page & Image Resolution** | Handles dynamic second-stage page image resolution (`getImageUrl`) and OkHttp progress monitors. |
-| **Anti-Leech Header Injection** | Exposes custom source `Headers` (e.g. `Referer`, custom `User-Agent`) to bypass hotlink blocking and HTTP 403 errors. |
-| **Offline Chapter Downloader** | Built-in `ChapterDownloader` that downloads full chapters into any directory with partial-resume support (HTTP 206) and reactive Kotlin `Flow<DownloadStatus>` progress. |
-| **Extension Preferences UI** | Renders native AndroidX `PreferenceScreen` (`ConfigurableSource`) in Compose for domain/mirror switching, image quality settings, and account logins. |
+| **Dynamic APK & Device Loading** | Load extensions directly from uninstalled APK files (`DelegateLastClassLoader` / `PathClassLoader`) or scan installed extension packages on the device. |
+| **Runtime & Lifecycle** | `ExtensionCompatibility` (`1.2..1.9`), `unloadExtension`, `unloadAllExtensions`, `reload*`, `ExtensionLoadFailure` diagnostics (`loadAllInstalledExtensionsWithDiagnostics`), and `ExtensionRuntimeException` crash isolation. |
+| **Repo Management & Trust** | `ExtensionRepoService` (`repo.json` & `index.min.json`) with URL validation, priority-ordered persistence, `checkRepoHealth` / `refreshAllRepos`, `findAvailableUpdates`, deterministic duplicate resolution, and trusted SHA-256 fingerprint management. |
+| **Cryptographic APK Verification** | `ExtensionSecurityValidator` extracts and verifies X.509 SHA-256 signing fingerprints before loading or installing APKs. |
+| **Physical Package Installer** | `ExtensionPackageInstaller` supports `PackageInstaller.Session`, Legacy Intent, and silent **Shizuku** install/uninstall. |
+| **Source API** | `SourceResult<T>` (`Success` / `Error`), `SourceCapabilities`, `SourceState`, `FilterSerializer`, `TypedSourcePreferences`, `getImageUrl(..., forceRefresh, maxRetries)`, anti-leech `Headers`, and `SourceDataUtils`. |
+| **Headless Downloader** | Pure-Kotlin `ChapterDownloader` with `DownloadConfig`, `DownloadRetryPolicy`, `DownloadStorageChecker`, concurrent page downloads, HTTP 206 `Range` resume fallback, cancellation `.tmp` cleanup, and `CbzPacker` (`ComicInfo.xml`). |
 
 ---
 
@@ -82,35 +82,37 @@ class MyApp : Application() {
 ```
 
 ```kotlin
-// 2. Load all extensions installed on device
-val extensions = MihonKit.loadAllInstalledExtensions(context)
-val source = extensions.first().sources.first()
+// 2. Discover & load installed extensions with diagnostics
+val batch = MihonKit.loadAllInstalledExtensionsWithDiagnostics(context)
+val source = batch.loaded.first().sources.first()
 
-// 3. Browse popular titles
-val mangasPage = MihonKit.getPopularManga(source.id, page = 1)
+// 3. Browse popular titles using SourceResult
+when (val result = MihonKit.getPopularMangaResult(source.id, page = 1)) {
+    is SourceResult.Success -> {
+        result.data.mangas.forEach { println(it.title) }
+    }
+    is SourceResult.Error -> {
+        println("Failed: ${result.message}")
+    }
+}
 
-// 4. Download a chapter
+// 4. Download a chapter headlessly (with optional CBZ export)
 val downloadFolder = File(context.filesDir, "downloads/${manga.title}/${chapter.name}")
 MihonKit.downloadChapter(source.id, chapter, downloadFolder).collect { status ->
     when (status) {
         is DownloadStatus.Downloading -> println("Progress: ${(status.progress * 100).toInt()}%")
         is DownloadStatus.Completed -> println("Saved to ${status.outputDir.absolutePath}")
         is DownloadStatus.Error -> println("Error: ${status.cause.message}")
+        is DownloadStatus.Queued -> println("Queued")
     }
 }
 ```
 
 ---
 
-## 📖 Detailed Documentation
+## 📖 Documentation
 
-For a comprehensive guide covering all API methods, reader page loading, Coil integration, and Compose filter sheets, see **[USAGE.md](USAGE.md)**.
-
----
-
-## 📱 Sample App
-
-See the included **`tester-app`** module for a complete Jetpack Compose reference implementation demonstrating browsing, interactive filter bottom sheets, clickable author/tag search, chapter downloads, and extension settings.
+Full developer documentation, API references, and ecosystem guides are available in the **[MihonKit Wiki](https://github.com/verizonkert/mihon-kit/wiki)**.
 
 ---
 

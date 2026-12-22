@@ -19,7 +19,7 @@ android {
 
 val releaseVersion = (project.findProperty("VERSION_NAME") as? String)
     ?: (project.version as? String)?.takeIf { it != "unspecified" }
-    ?: "1.1.0"
+    ?: "1.2.0"
 
 afterEvaluate {
     publishing {
