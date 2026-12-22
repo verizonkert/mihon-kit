@@ -1,0 +1,278 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.github.verizonkert",
+    "module": "mihon-kit",
+    "version": "1.2.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.8.2"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "com.github.verizonkert",
+          "module": "source-api",
+          "version": {
+            "requires": "1.2.0"
+          }
+        },
+        {
+          "group": "com.github.verizonkert",
+          "module": "core-common",
+          "version": {
+            "requires": "1.2.0"
+          }
+        },
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "5.5.1"
+          }
+        },
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp-zstd",
+          "version": {
+            "requires": "5.5.1"
+          }
+        },
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp-brotli",
+          "version": {
+            "requires": "5.5.1"
+          }
+        },
+        {
+          "group": "org.jsoup",
+          "module": "jsoup",
+          "version": {
+            "requires": "1.23.2"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.12.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-protobuf",
+          "version": {
+            "requires": "1.12.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-core",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-android",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-guava",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "uy.kohesive.injekt",
+          "module": "injekt-core",
+          "version": {
+            "requires": "1.16.1"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "mihon-kit-1.2.0.aar",
+          "url": "mihon-kit-1.2.0.aar",
+          "size": 315606,
+          "sha512": "d0e2dcf5d370565072ed481fa4ff0edad1e2b890db8c09c042755b4f54a79d8f8dc51831b945f8557df20ef1b6e7254710bac51dc71e9d1af7dac1949a9fb49b",
+          "sha256": "a3039c288c7bb9ebce20f445cf83476ae950568afbc635bc75080891ef71118a",
+          "sha1": "07cc678d3a84c37a86593d2f65b6d10e3f0b645f",
+          "md5": "7a89cb5b42e1c8ba9c92fbc1ebd36e17"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.core",
+          "module": "core",
+          "version": {
+            "requires": "1.19.1"
+          }
+        },
+        {
+          "group": "dev.rikka.shizuku",
+          "module": "api",
+          "version": {
+            "requires": "13.1.5"
+          }
+        },
+        {
+          "group": "com.github.verizonkert",
+          "module": "source-api",
+          "version": {
+            "requires": "1.2.0"
+          }
+        },
+        {
+          "group": "com.github.verizonkert",
+          "module": "core-common",
+          "version": {
+            "requires": "1.2.0"
+          }
+        },
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "5.5.1"
+          }
+        },
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp-zstd",
+          "version": {
+            "requires": "5.5.1"
+          }
+        },
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp-brotli",
+          "version": {
+            "requires": "5.5.1"
+          }
+        },
+        {
+          "group": "org.jsoup",
+          "module": "jsoup",
+          "version": {
+            "requires": "1.23.2"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.12.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-protobuf",
+          "version": {
+            "requires": "1.12.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-core",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-android",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-guava",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "uy.kohesive.injekt",
+          "module": "injekt-core",
+          "version": {
+            "requires": "1.16.1"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "mihon-kit-1.2.0.aar",
+          "url": "mihon-kit-1.2.0.aar",
+          "size": 315606,
+          "sha512": "d0e2dcf5d370565072ed481fa4ff0edad1e2b890db8c09c042755b4f54a79d8f8dc51831b945f8557df20ef1b6e7254710bac51dc71e9d1af7dac1949a9fb49b",
+          "sha256": "a3039c288c7bb9ebce20f445cf83476ae950568afbc635bc75080891ef71118a",
+          "sha1": "07cc678d3a84c37a86593d2f65b6d10e3f0b645f",
+          "md5": "7a89cb5b42e1c8ba9c92fbc1ebd36e17"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "mihon-kit-1.2.0-sources.jar",
+          "url": "mihon-kit-1.2.0-sources.jar",
+          "size": 35038,
+          "sha512": "7464f4e4194e477f352efd1c161f982be7938d136e3d989d6631e714bdac87818e8a405afb4285b311801a7db3ac7473eb1292af2a9751f2a0d38f21131f9a88",
+          "sha256": "fb5c6dafb956c29ca0125149af27b4f895b3d66d51f2f5cff0bb5d22bbed5f19",
+          "sha1": "0fea24e56f22d8b1c0456701784764e5d64f5653",
+          "md5": "d19dda75b8208962a7c995d4820d0214"
+        }
+      ]
+    }
+  ]
+}
