@@ -77,6 +77,12 @@ data class AvailableExtension(
     val sources: List<AvailableExtensionSource> = emptyList(),
     val repoBaseUrl: String = "",
     val repoSigningKeyFingerprint: String? = null,
+    val sha256: String? = null,
+    val minAppVersion: Long? = null,
+    val maxAppVersion: Long? = null,
+    val libVersion: Double? = null,
+    val isBreakingChange: Boolean = false,
+    val breakingChangeVersion: Long? = null,
 ) {
     /** True if this extension contains NSFW / 18+ content. */
     val isNsfw: Boolean get() = nsfw == 1
@@ -162,4 +168,41 @@ data class ExtensionUpdateInfo(
     val installed: LoadedExtension,
     val available: AvailableExtension,
     val hasNewerCode: Boolean = available.code > installed.versionCode,
+    val isRebuild: Boolean = false,
+    val isBreakingChange: Boolean = false,
+    val repoUrl: String = available.repoBaseUrl,
+    val oldVersion: String = installed.versionName,
+    val newVersion: String = available.version,
 )
+
+/**
+ * Pre-download HTTP HEAD metadata for a remote extension artifact.
+ */
+data class RemoteArtifactMetadata(
+    val contentLength: Long? = null,
+    val lastModified: String? = null,
+    val eTag: String? = null,
+    val headSupported: Boolean = true,
+)
+
+/**
+ * Configuration for downloading extension APK bundles.
+ */
+data class ExtensionDownloadConfig(
+    val expectedSha256: String? = null,
+    val maxBytes: Long = 100L * 1024 * 1024,
+    val maxRetries: Int = 2,
+    val retryDelayMs: Long = 300L,
+    val resume: Boolean = true,
+    val onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)? = null,
+)
+
+/**
+ * Partial-failure-safe result for batch extension download or update operations.
+ */
+sealed interface ExtensionBatchItemResult<out T> {
+    val pkg: String
+
+    data class Success<T>(override val pkg: String, val value: T) : ExtensionBatchItemResult<T>
+    data class Failure(override val pkg: String, val cause: Throwable) : ExtensionBatchItemResult<Nothing>
+}

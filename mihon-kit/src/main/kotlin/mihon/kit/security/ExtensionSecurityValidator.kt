@@ -5,7 +5,11 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
+import java.util.zip.ZipInputStream
 
 /**
  * Result of cryptographic signature verification on an extension APK file.
@@ -158,5 +162,94 @@ object ExtensionSecurityValidator {
                 expectedFingerprint = cleanExpected,
             )
         }
+    }
+
+    /**
+     * Computes lowercase hex-encoded SHA-256 digest of [file].
+     */
+    fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(32 * 1024)
+        FileInputStream(file).use { input ->
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Verifies that [file] matches [expectedSha256] (case-insensitive hex).
+     * Deletes [file] if verification fails when [deleteOnMismatch] is true.
+     */
+    fun verifyFileSha256(
+        file: File,
+        expectedSha256: String,
+        deleteOnMismatch: Boolean = true,
+    ): String {
+        val cleanExpected = expectedSha256.trim().lowercase()
+        val actual = computeFileSha256(file)
+        if (!actual.equals(cleanExpected, ignoreCase = true)) {
+            if (deleteOnMismatch) {
+                file.delete()
+            }
+            throw SecurityException("SHA-256 checksum mismatch for ${file.name}: expected $cleanExpected, got $actual")
+        }
+        return actual
+    }
+
+    /**
+     * Safely extracts a ZIP-based bundle into [targetDir] with Zip-Slip path traversal protection,
+     * maximum uncompressed byte limit, and maximum entry count guard.
+     */
+    fun safeExtractZip(
+        zipFile: File,
+        targetDir: File,
+        maxUncompressedBytes: Long = 100L * 1024 * 1024,
+        maxEntries: Int = 2048,
+    ): List<File> {
+        if (!targetDir.exists()) targetDir.mkdirs()
+        val canonicalTarget = targetDir.canonicalFile
+        val extracted = mutableListOf<File>()
+        var totalBytes = 0L
+        var entryCount = 0
+        val buffer = ByteArray(16 * 1024)
+
+        ZipInputStream(FileInputStream(zipFile)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                entryCount++
+                if (entryCount > maxEntries) {
+                    throw IOException("Archive entry count exceeded limit ($maxEntries)")
+                }
+
+                val outFile = File(canonicalTarget, entry.name).canonicalFile
+                val targetPrefix = canonicalTarget.path + File.separator
+                if (outFile.path != canonicalTarget.path && !outFile.path.startsWith(targetPrefix)) {
+                    throw SecurityException("Zip Slip path traversal detected: ${entry.name}")
+                }
+
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    FileOutputStream(outFile).use { fos ->
+                        var read: Int
+                        while (zis.read(buffer).also { read = it } != -1) {
+                            totalBytes += read
+                            if (totalBytes > maxUncompressedBytes) {
+                                throw IOException("Archive uncompressed size exceeded limit ($maxUncompressedBytes bytes)")
+                            }
+                            fos.write(buffer, 0, read)
+                        }
+                    }
+                    extracted.add(outFile)
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        return extracted
     }
 }

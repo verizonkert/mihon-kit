@@ -26,4 +26,5 @@ data class LoadedExtension(
     val lang: String,
     val isNsfw: Boolean,
     val sources: List<Source>,
+    val sha256: String? = null,
 )

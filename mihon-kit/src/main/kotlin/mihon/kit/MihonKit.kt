@@ -315,6 +315,9 @@ object MihonKit {
             lang = sources.firstOrNull()?.lang ?: "all",
             isNsfw = isNsfw,
             sources = sources,
+            sha256 = runCatching {
+                mihon.kit.security.ExtensionSecurityValidator.computeFileSha256(File(dexPath))
+            }.getOrNull(),
         )
 
         extensionRegistry[packageName] = loaded
@@ -867,6 +870,20 @@ object MihonKit {
                 context = context.applicationContext,
                 client = getOkHttpClient(),
             ).also { repoService = it }
+        }
+    }
+
+    private var updateManager: mihon.kit.repo.ExtensionUpdateManager? = null
+
+    /**
+     * Returns the [mihon.kit.repo.ExtensionUpdateManager] for safe per-package locked updates,
+     * automatic/manual rollback, and batch updates.
+     */
+    fun getExtensionUpdateManager(context: Context): mihon.kit.repo.ExtensionUpdateManager {
+        return updateManager ?: synchronized(this) {
+            updateManager ?: mihon.kit.repo.ExtensionUpdateManager(context.applicationContext).also {
+                updateManager = it
+            }
         }
     }
 
